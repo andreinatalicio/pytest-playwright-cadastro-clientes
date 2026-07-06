@@ -1,0 +1,11 @@
+RUFF="backend/.venv/bin/ruff"
+[ -x "$RUFF" ] || RUFF="ruff"
+py_files=$(git diff --cached --name-only --diff-filter=ACMR -- backend/tests | grep '\.py$' || true)
+if [ -n "$py_files" ]; then
+  echo "$py_files" | xargs "$RUFF" check --fix
+  echo "$py_files" | xargs "$RUFF" format
+  echo "$py_files" | xargs git add
+fi
+
+cd frontend
+npx lint-staged
