@@ -1,0 +1,169 @@
+name: Testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias do frontend
+        working-directory: frontend
+        run: npm ci
+        env:
+          HUSKY: 0
+
+      - name: Instalar Ruff
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: ESLint (e2e)
+        working-directory: frontend
+        run: npm run lint:e2e
+
+      - name: Prettier (e2e)
+        working-directory: frontend
+        run: npm run format:e2e:check
+
+      - name: Ruff lint (backend/tests)
+        working-directory: backend
+        run: ruff check tests/
+
+      - name: Ruff format (backend/tests)
+        working-directory: backend
+        run: ruff format --check tests/
+
+  backend:
+    name: Backend (API)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Instalar dependencias
+        run: pip install -r backend/requirements.txt
+
+      - name: Rodar testes de API (exceto contrato)
+        working-directory: backend
+        run: python -m pytest -m "not contract"
+
+      - name: Publicar cobertura
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-backend
+          path: backend/coverage.xml
+          retention-days: 7
+
+  contract:
+    name: Contrato (schema)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Instalar dependencias
+        run: pip install -r backend/requirements.txt
+
+      - name: Rodar testes de contrato
+        working-directory: backend
+        run: python -m pytest -m contract --no-cov
+
+  carga:
+    name: Carga (k6)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Instalar dependencias do backend
+        run: pip install -r backend/requirements.txt
+
+      - name: Subir a API
+        run: |
+          cd backend
+          CLIENTES_DB=k6_ci.sqlite3 python -m uvicorn app:app --port 8000 &
+          for i in $(seq 1 20); do curl -sf http://localhost:8000/docs >/dev/null && break; sleep 1; done
+
+      - uses: grafana/setup-k6-action@v1
+
+      - name: Rodar teste de carga
+        run: k6 run backend/load/clientes-load-test.js
+        env:
+          API_URL: http://localhost:8000
+
+  frontend:
+    name: Frontend (Playwright e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias do backend (webServer do Playwright)
+        run: pip install -r backend/requirements.txt
+
+      - name: Instalar dependencias do frontend
+        working-directory: frontend
+        run: npm ci
+        env:
+          HUSKY: 0
+
+      - name: Instalar browsers do Playwright
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Rodar testes e2e
+        working-directory: frontend
+        run: npx playwright test
+        env:
+          E2E_PYTHON: python
+
+      - name: Publicar relatorio do Playwright
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/playwright-report
+          retention-days: 7
